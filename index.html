@@ -56,12 +56,13 @@
         <div class="round-info">
           <h2 id="roundTitle">第 1 局</h2>
           <p id="lockedText">系统已提前锁定本轮金额，等待你出价。</p>
+          <p class="mini-note" id="phaseText">当前局面：开局试探。</p>
         </div>
 
         <form id="bidForm" class="bid-form">
           <label for="playerBid">你本轮拿出多少元？</label>
           <div class="input-row">
-            <input id="playerBid" type="number" min="0" max="50" step="1" inputmode="numeric" placeholder="输入 0-50" />
+            <input id="playerBid" type="number" min="0" max="50" step="1" inputmode="numeric" placeholder="输入 0-50" autocomplete="off" />
             <button class="primary-btn" type="submit">确认出价</button>
           </div>
           <p class="hint" id="inputHint">请输入不超过当前剩余金额的整数。</p>
