@@ -10,6 +10,7 @@ const state = {
   systemWins: 0,
   lockedSystemBid: 0,
   lockedSystemReason: "",
+  lockedSystemPlan: "",
   history: [],
   started: false,
   over: false,
@@ -29,6 +30,7 @@ const els = {
   systemMoneyText: document.getElementById("systemMoneyText"),
   roundTitle: document.getElementById("roundTitle"),
   lockedText: document.getElementById("lockedText"),
+  phaseText: document.getElementById("phaseText"),
   bidForm: document.getElementById("bidForm"),
   playerBid: document.getElementById("playerBid"),
   inputHint: document.getElementById("inputHint"),
@@ -44,6 +46,7 @@ function clamp(value, min, max) {
 }
 
 function randomInt(min, max) {
+  if (max < min) return min;
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
@@ -52,7 +55,25 @@ function average(numbers) {
   return numbers.reduce((sum, n) => sum + n, 0) / numbers.length;
 }
 
-function estimatePlayerBid(roundsLeft) {
+function isGameOver() {
+  return state.playerWins >= WIN_TARGET || state.systemWins >= WIN_TARGET || state.round > MAX_ROUNDS;
+}
+
+function roundsLeftNow() {
+  return MAX_ROUNDS - state.round + 1;
+}
+
+function playerMustWinEveryRemainingRound() {
+  return state.playerWins + roundsLeftNow() <= state.systemWins;
+}
+
+function systemMustWinEveryRemainingRound() {
+  return state.systemWins + roundsLeftNow() <= state.playerWins;
+}
+
+function estimatePlayerBid() {
+  const roundsLeft = roundsLeftNow();
+
   if (state.history.length === 0) {
     return Math.ceil(state.playerMoney / roundsLeft);
   }
@@ -61,116 +82,232 @@ function estimatePlayerBid(roundsLeft) {
   const recentBids = state.history.slice(-3).map(item => item.playerBid);
   const avgBid = average(allBids);
   const recentAvg = average(recentBids);
-  let estimate = Math.round((avgBid * 0.45) + (recentAvg * 0.55));
 
-  // 赛点局通常玩家会更愿意加大投入。
-  if (state.systemWins === 3 || state.playerWins === 3) {
-    estimate += 3;
-  }
+  const playerWonLast = state.history[state.history.length - 1]?.result === "player";
+  const playerLostLast = state.history[state.history.length - 1]?.result === "system";
+  const playerAtRisk = state.systemWins === 3 || systemMustWinEveryRemainingRound();
+  const playerCanClose = state.playerWins === 3;
 
-  // 后期金额会更集中使用。
-  if (roundsLeft <= 2) {
-    estimate += 2;
-  }
+  let estimate = Math.round((avgBid * 0.35) + (recentAvg * 0.45) + (state.playerMoney / roundsLeft * 0.20));
+
+  if (playerAtRisk) estimate += 5;
+  if (playerCanClose) estimate += 3;
+  if (roundsLeft <= 2) estimate += 3;
+  if (playerLostLast) estimate += 2;
+  if (playerWonLast && state.playerMoney < state.systemMoney) estimate -= 1;
 
   return clamp(estimate, 0, state.playerMoney);
 }
 
+function getRoundPhaseText() {
+  const roundsLeft = roundsLeftNow();
+  if (state.playerWins === 3 && state.systemWins === 3) return "当前局面：决胜局。";
+  if (state.playerWins === 3) return "当前局面：玩家赛点，系统必须防守。";
+  if (state.systemWins === 3) return "当前局面：系统赛点，系统可能强攻也可能诱导你消耗。";
+  if (roundsLeft <= 2) return "当前局面：后期关键局，资金保留和胜局都很重要。";
+  if (state.playerWins > state.systemWins) return "当前局面：玩家领先，系统会尝试追回比分。";
+  if (state.systemWins > state.playerWins) return "当前局面：系统领先，可能保守控局或寻找结束机会。";
+  return "当前局面：比分接近，双方都在试探和争夺主动权。";
+}
+
+function maxUsefulBidToBeatPlayer() {
+  const estimate = estimatePlayerBid();
+  if (state.systemMoney > estimate) {
+    return clamp(estimate + 1, 0, state.systemMoney);
+  }
+  return state.systemMoney;
+}
+
+function bidToPreserveChance() {
+  const roundsLeft = roundsLeftNow();
+  const minReserveRounds = Math.max(0, roundsLeft - 1);
+  const reserve = Math.min(state.systemMoney, Math.max(0, minReserveRounds * 3));
+  return clamp(state.systemMoney - reserve, 0, state.systemMoney);
+}
+
+function chooseWeighted(options) {
+  const total = options.reduce((sum, item) => sum + item.weight, 0);
+  let roll = Math.random() * total;
+
+  for (const item of options) {
+    roll -= item.weight;
+    if (roll <= 0) return item;
+  }
+
+  return options[options.length - 1];
+}
+
 function decideSystemBid() {
-  const roundsLeft = MAX_ROUNDS - state.round + 1;
-  const estimate = estimatePlayerBid(roundsLeft);
-  const systemNeeds = WIN_TARGET - state.systemWins;
-  const playerNeeds = WIN_TARGET - state.playerWins;
+  const roundsLeft = roundsLeftNow();
+  const estimate = estimatePlayerBid();
   const avgBudget = Math.ceil(state.systemMoney / roundsLeft);
   const scoreDiff = state.systemWins - state.playerWins;
+  const moneyDiff = state.systemMoney - state.playerMoney;
+  const last = state.history[state.history.length - 1];
 
   if (state.systemMoney <= 0) {
-    return { bid: 0, reason: "系统已无剩余金额，只能出 0。" };
+    return {
+      bid: 0,
+      plan: "无资金",
+      reason: "系统已无剩余金额，只能出 0。"
+    };
   }
 
-  // 最后一局：不再保留预算，尽量争胜。
-  if (state.round === MAX_ROUNDS) {
-    let bid;
-    if (state.systemMoney > estimate) {
-      bid = estimate + 1;
-    } else {
-      bid = state.systemMoney;
-    }
+  // 最后一局或系统已经没有退路：目标是最大概率赢下本局。
+  if (state.round === MAX_ROUNDS || systemMustWinEveryRemainingRound()) {
+    const bid = Math.max(maxUsefulBidToBeatPlayer(), bidToPreserveChance());
     return {
       bid: clamp(bid, 0, state.systemMoney),
-      reason: "最后一局，系统不再保留预算，尽量争取赢下本局。",
+      plan: "生死局强攻",
+      reason: "当前已经没有足够回旋空间，系统优先争取赢下本局。"
     };
   }
 
-  // 玩家已经 3 胜：系统进入防守赛点，不能轻易让玩家结束游戏。
+  // 玩家赛点：不能轻易让玩家拿到第 4 胜。
   if (state.playerWins === 3) {
-    const strongBid = Math.max(avgBudget + 5, estimate + randomInt(1, 4), Math.ceil(state.systemMoney * 0.45));
+    const defensiveBid = Math.max(
+      estimate + randomInt(1, 4),
+      Math.ceil(state.systemMoney * 0.45),
+      avgBudget + 4
+    );
+
     return {
-      bid: clamp(strongBid, 0, state.systemMoney),
-      reason: "玩家已经到赛点，系统提高投入阻止玩家直接获胜。",
+      bid: clamp(defensiveBid, 0, state.systemMoney),
+      plan: "防止玩家结束比赛",
+      reason: "玩家已经到赛点，系统提高投入，优先阻止玩家直接获胜。"
     };
   }
 
-  // 系统已经 3 胜：多数时候尝试直接结束，偶尔低出诱导玩家浪费。
+  // 系统赛点：有概率直接结束，也有概率低投入诱导玩家消耗。
   if (state.systemWins === 3) {
-    if (Math.random() < 0.72) {
-      const closeBid = Math.max(avgBudget + 4, estimate + randomInt(1, 3));
+    const canAffordPressure = state.systemMoney >= state.playerMoney || state.systemMoney >= 10;
+    const attackChance = canAffordPressure ? 0.68 : 0.52;
+
+    if (Math.random() < attackChance) {
+      const bid = Math.max(estimate + randomInt(1, 3), avgBudget + 3);
       return {
-        bid: clamp(closeBid, 0, state.systemMoney),
-        reason: "系统已经到赛点，尝试直接结束比赛。",
+        bid: clamp(bid, 0, state.systemMoney),
+        plan: "赛点强攻",
+        reason: "系统已经到赛点，尝试直接赢下整场游戏。"
       };
     }
 
-    const baitBid = randomInt(0, Math.max(1, Math.min(4, state.systemMoney)));
+    const bait = randomInt(0, Math.min(4, state.systemMoney));
     return {
-      bid: baitBid,
-      reason: "系统已经领先到赛点，本轮选择低投入，尝试诱导玩家多花钱。",
+      bid: bait,
+      plan: "赛点诱导",
+      reason: "系统已到赛点，本轮选择低投入，尝试诱导玩家为了防守而多花钱。"
     };
   }
 
-  // 系统明显领先：适当节省，保留后续关键局资金。
-  if (scoreDiff >= 2 && playerNeeds > 1) {
-    const saveBid = randomInt(0, Math.max(2, Math.min(avgBudget, state.systemMoney)));
+  // 系统明显落后：提高投入追回，不再过度保存资金。
+  if (scoreDiff <= -2) {
+    const bid = Math.max(estimate + randomInt(1, 4), avgBudget + 4, Math.ceil(state.systemMoney * 0.30));
     return {
-      bid: clamp(saveBid, 0, state.systemMoney),
-      reason: "系统比分领先，本轮偏向保守，保存后续资金。",
+      bid: clamp(bid, 0, state.systemMoney),
+      plan: "落后追分",
+      reason: "系统比分落后较多，本轮提高投入尝试追回胜局。"
     };
   }
 
-  // 系统落后：提高争夺强度。
-  if (scoreDiff < 0) {
-    const catchUpBid = Math.max(avgBudget + 3, estimate + randomInt(0, 3));
+  // 系统明显领先：有时控局省钱，有时小幅压制，避免固定套路。
+  if (scoreDiff >= 2) {
+    const choice = chooseWeighted([
+      {
+        weight: 45,
+        bid: randomInt(0, Math.min(4, state.systemMoney)),
+        plan: "领先让局",
+        reason: "系统比分领先，本轮低投入保存资金，接受丢掉一局的可能。"
+      },
+      {
+        weight: 35,
+        bid: Math.max(avgBudget, estimate + randomInt(0, 2)),
+        plan: "领先压制",
+        reason: "系统比分领先，但仍尝试用中等投入压制玩家，争取扩大优势。"
+      },
+      {
+        weight: 20,
+        bid: Math.max(avgBudget + 3, estimate + randomInt(2, 4)),
+        plan: "领先突袭",
+        reason: "系统领先时突然加压，尝试打乱玩家的资金节奏。"
+      }
+    ]);
+
     return {
-      bid: clamp(catchUpBid, 0, state.systemMoney),
-      reason: "系统比分落后，本轮提高投入尝试追回比分。",
+      bid: clamp(choice.bid, 0, state.systemMoney),
+      plan: choice.plan,
+      reason: choice.reason
     };
   }
 
-  // 前两局偶尔低出，避免过早消耗。
-  if (state.round <= 2 && Math.random() < 0.28) {
-    const probeBid = randomInt(0, Math.max(2, Math.min(4, state.systemMoney)));
+  // 开局：策略混合，不固定。
+  if (state.round <= 2) {
+    const choice = chooseWeighted([
+      {
+        weight: 35,
+        bid: randomInt(0, Math.min(4, state.systemMoney)),
+        plan: "开局试探",
+        reason: "前期系统低投入观察玩家习惯，避免过早消耗。"
+      },
+      {
+        weight: 40,
+        bid: Math.max(4, avgBudget + randomInt(-1, 2)),
+        plan: "开局均衡",
+        reason: "前期系统使用接近平均预算的投入，保留后续空间。"
+      },
+      {
+        weight: 25,
+        bid: Math.max(estimate + randomInt(1, 3), avgBudget + 2),
+        plan: "开局抢先手",
+        reason: "前期系统尝试抢一局，建立比分压力。"
+      }
+    ]);
+
     return {
-      bid: probeBid,
-      reason: "前期试探局，系统选择低投入观察玩家习惯。",
+      bid: clamp(choice.bid, 0, state.systemMoney),
+      plan: choice.plan,
+      reason: choice.reason
     };
   }
 
-  // 常规局：围绕平均预算和玩家历史出价做中等投入。
-  let normalBid = Math.round((avgBudget * 0.55) + (estimate * 0.45)) + randomInt(-2, 3);
+  // 中后期比分接近：根据钱数和玩家历史来动态选择。
+  const choices = [];
 
-  // 如果系统剩余金额明显多于玩家，可以适度压制。
-  if (state.systemMoney - state.playerMoney >= 8) {
-    normalBid += 2;
+  choices.push({
+    weight: moneyDiff >= 5 ? 35 : 20,
+    bid: Math.max(estimate + randomInt(1, 3), avgBudget + 2),
+    plan: "资金优势压制",
+    reason: "系统资金相对充足，选择主动压制，争取用资金优势换胜局。"
+  });
+
+  choices.push({
+    weight: moneyDiff <= -6 ? 35 : 22,
+    bid: Math.max(0, avgBudget + randomInt(-3, 1)),
+    plan: "资金劣势控损",
+    reason: "系统资金压力较大，本轮控制消耗，避免后续完全失去反制能力。"
+  });
+
+  choices.push({
+    weight: 28,
+    bid: Math.round((avgBudget * 0.55) + (estimate * 0.45)) + randomInt(-2, 3),
+    plan: "中盘均衡",
+    reason: "系统结合平均预算、玩家历史出价和当前比分，选择中等投入。"
+  });
+
+  if (last && last.playerBid >= estimate + 3) {
+    choices.push({
+      weight: 18,
+      bid: randomInt(0, Math.min(3, state.systemMoney)),
+      plan: "惩罚高消耗倾向",
+      reason: "玩家近期出价偏高，系统本轮尝试低投入，让玩家可能继续消耗。"
+    });
   }
 
-  // 如果系统剩余金额明显少于玩家，减少浪费。
-  if (state.playerMoney - state.systemMoney >= 10) {
-    normalBid -= 2;
-  }
-
+  const choice = chooseWeighted(choices);
   return {
-    bid: clamp(normalBid, 0, state.systemMoney),
-    reason: "常规局，系统结合比分、剩余金额和玩家历史出价做中等投入。",
+    bid: clamp(choice.bid, 0, state.systemMoney),
+    plan: choice.plan,
+    reason: choice.reason
   };
 }
 
@@ -178,10 +315,13 @@ function prepareRound() {
   const decision = decideSystemBid();
   state.lockedSystemBid = decision.bid;
   state.lockedSystemReason = decision.reason;
+  state.lockedSystemPlan = decision.plan;
+
   els.lockedText.textContent = "系统已提前锁定本轮金额，等待你出价。";
+  els.phaseText.textContent = getRoundPhaseText();
 }
 
-function startGame() {
+function resetState() {
   state.round = 1;
   state.playerMoney = TOTAL_MONEY;
   state.systemMoney = TOTAL_MONEY;
@@ -189,9 +329,14 @@ function startGame() {
   state.systemWins = 0;
   state.lockedSystemBid = 0;
   state.lockedSystemReason = "";
+  state.lockedSystemPlan = "";
   state.history = [];
   state.started = true;
   state.over = false;
+}
+
+function startGame() {
+  resetState();
 
   els.rulesCard.classList.add("hidden");
   els.gameCard.classList.remove("hidden");
@@ -199,9 +344,19 @@ function startGame() {
   els.reviewCard.classList.add("hidden");
   els.resultCard.classList.add("hidden");
 
+  // 这里是本次修复重点：每次重新开始都强制恢复输入区和输入框。
+  els.bidForm.classList.remove("hidden");
+  els.bidForm.style.display = "";
+  els.playerBid.disabled = false;
+  els.playerBid.value = "";
+  els.playerBid.min = "0";
+
   prepareRound();
   updateUI();
-  els.playerBid.focus();
+
+  setTimeout(() => {
+    els.playerBid.focus();
+  }, 50);
 }
 
 function submitBid(event) {
@@ -258,6 +413,8 @@ function submitBid(event) {
     afterPlayerMoney: state.playerMoney,
     afterSystemMoney: state.systemMoney,
     systemReason: state.lockedSystemReason,
+    systemPlan: state.lockedSystemPlan,
+    roundsLeftAfter: MAX_ROUNDS - state.round
   });
 
   showRoundResult(playerBid, systemBid, resultText);
@@ -268,8 +425,8 @@ function submitBid(event) {
     endGame();
   } else {
     state.round += 1;
-    prepareRound();
     els.playerBid.value = "";
+    prepareRound();
   }
 
   updateUI();
@@ -278,18 +435,19 @@ function submitBid(event) {
 function showRoundResult(playerBid, systemBid, resultText) {
   els.resultCard.classList.remove("hidden");
   els.resultTitle.textContent = `第 ${state.round} 局：${resultText}`;
-  els.resultDetail.innerHTML = `你出 <strong>${playerBid}</strong> 元，系统出 <strong>${systemBid}</strong> 元。双方金额均已扣除。`;
+  els.resultDetail.innerHTML = `你出 <strong>${playerBid}</strong> 元，系统出 <strong>${systemBid}</strong> 元。双方金额均已扣除。系统本局策略：<strong>${state.lockedSystemPlan}</strong>。`;
 }
 
 function updateUI() {
-  els.roundText.textContent = `第 ${state.round} / ${MAX_ROUNDS} 局`;
+  els.roundText.textContent = `第 ${Math.min(state.round, MAX_ROUNDS)} / ${MAX_ROUNDS} 局`;
   els.scoreText.textContent = `玩家 ${state.playerWins} : ${state.systemWins} 系统`;
   els.playerMoneyText.textContent = `${state.playerMoney} 元`;
   els.systemMoneyText.textContent = `${state.systemMoney} 元`;
-  els.roundTitle.textContent = `第 ${state.round} 局`;
+  els.roundTitle.textContent = state.over ? "游戏结束" : `第 ${state.round} 局`;
+
   els.playerBid.max = state.playerMoney;
   els.playerBid.placeholder = `输入 0-${state.playerMoney}`;
-  els.inputHint.textContent = `请输入 0 到 ${state.playerMoney} 之间的整数。`;
+  els.inputHint.textContent = state.over ? "游戏已结束，可以点击重新开始。" : `请输入 0 到 ${state.playerMoney} 之间的整数。`;
 
   renderHistory();
 }
@@ -327,9 +485,86 @@ function getFinalWinnerText() {
 function endGame() {
   state.over = true;
   els.bidForm.classList.add("hidden");
+  els.playerBid.disabled = true;
   els.lockedText.textContent = "游戏已结束。";
+  els.phaseText.textContent = "可以查看复盘，或重新开始。";
   els.reviewCard.classList.remove("hidden");
   els.reviewContent.innerHTML = generateReview();
+}
+
+function getOpportunityNotes() {
+  const notes = [];
+
+  const expensiveWins = state.history.filter(item => item.result === "player" && item.playerBid - item.systemBid >= 5);
+  const cheapWins = state.history.filter(item => item.result === "player" && item.playerBid - item.systemBid <= 2);
+  const closeLosses = state.history.filter(item => item.result === "system" && item.systemBid - item.playerBid <= 2);
+  const overpaidLosses = state.history.filter(item => item.result === "system" && item.playerBid >= 8 && item.systemBid - item.playerBid >= 3);
+  const badDraws = state.history.filter(item => item.result === "draw" && item.playerBid >= 6);
+
+  if (expensiveWins.length) {
+    notes.push(`${expensiveWins.map(x => `第 ${x.round} 局`).join("、")} 你赢了，但领先系统 5 元以上，属于“赢得偏贵”。这类局会削弱后期资金。`);
+  }
+
+  if (cheapWins.length) {
+    notes.push(`${cheapWins.map(x => `第 ${x.round} 局`).join("、")} 你用接近系统的金额赢下，属于质量较高的赢局。`);
+  }
+
+  if (closeLosses.length) {
+    notes.push(`${closeLosses.map(x => `第 ${x.round} 局`).join("、")} 你只差 1-2 元就能赢，这类局说明判断方向接近，但临门金额不足。`);
+  }
+
+  if (overpaidLosses.length) {
+    notes.push(`${overpaidLosses.map(x => `第 ${x.round} 局`).join("、")} 你投入不低但仍输掉，属于比较伤的输局。后续可以在不确定局减少中高额试探。`);
+  }
+
+  if (badDraws.length) {
+    notes.push(`${badDraws.map(x => `第 ${x.round} 局`).join("、")} 出现高金额平局，双方都消耗但没人得分，对领先方通常更有利，对落后方通常更不利。`);
+  }
+
+  return notes;
+}
+
+function getCriticalRoundNotes() {
+  const notes = [];
+
+  state.history.forEach(item => {
+    const wasPlayerAtMatchPoint = item.beforePlayerWins === 3;
+    const wasSystemAtMatchPoint = item.beforeSystemWins === 3;
+    const lateRound = item.round >= 6;
+
+    if (!wasPlayerAtMatchPoint && !wasSystemAtMatchPoint && !lateRound) return;
+
+    let note = `第 ${item.round} 局是关键局：当时比分 ${item.beforePlayerWins}:${item.beforeSystemWins}，你剩 ${item.beforePlayerMoney}，系统剩 ${item.beforeSystemMoney}。你出 ${item.playerBid}，系统出 ${item.systemBid}，结果 ${item.resultText}。`;
+
+    if (wasSystemAtMatchPoint && item.result === "system") {
+      note += " 这一局系统直接结束比赛，你需要在系统赛点时更重视防守。";
+    } else if (wasPlayerAtMatchPoint && item.result === "player") {
+      note += " 这一局你成功抓住赛点，处理得比较果断。";
+    } else if (lateRound && item.result === "draw") {
+      note += " 后期平局会消耗双方剩余资金，但不会带来胜局，通常需要看当时谁更需要得分。";
+    }
+
+    notes.push(note);
+  });
+
+  return notes;
+}
+
+function getOverallStyleText() {
+  const playerSpent = TOTAL_MONEY - state.playerMoney;
+  const avgBid = state.history.length ? playerSpent / state.history.length : 0;
+  const maxBid = Math.max(...state.history.map(item => item.playerBid), 0);
+  const zeroOrLowBids = state.history.filter(item => item.playerBid <= 2).length;
+
+  if (avgBid >= 8.5 || maxBid >= 18) {
+    return "你的整体打法偏激进，愿意用较高金额抢胜局。优点是能制造压力，缺点是如果抢错局，后期容易资金不足。";
+  }
+
+  if (avgBid <= 4.5 || zeroOrLowBids >= 3) {
+    return "你的整体打法偏保守，比较重视保存资金。优点是后期有后手，缺点是如果比分落后，低投入会让系统更容易到赛点。";
+  }
+
+  return "你的整体打法偏均衡，既有争局也有保留。后续优化重点是区分哪些局必须争，哪些局可以让。";
 }
 
 function generateReview() {
@@ -339,57 +574,36 @@ function generateReview() {
   const playerWinRounds = state.history.filter(item => item.result === "player");
   const systemWinRounds = state.history.filter(item => item.result === "system");
   const drawRounds = state.history.filter(item => item.result === "draw");
-  const highCostWins = playerWinRounds.filter(item => item.playerBid - item.systemBid >= 5);
-  const closeLosses = systemWinRounds.filter(item => item.systemBid - item.playerBid <= 2);
-  const lowBidLosses = systemWinRounds.filter(item => item.playerBid <= 3);
-  const criticalRounds = state.history.filter(item => (
-    item.beforePlayerWins === 3 ||
-    item.beforeSystemWins === 3 ||
-    item.round >= 6
-  ));
+  const avgPlayerBid = state.history.length ? (playerSpent / state.history.length).toFixed(1) : 0;
+  const avgSystemBid = state.history.length ? (systemSpent / state.history.length).toFixed(1) : 0;
 
   const notes = [];
 
+  notes.push(getOverallStyleText());
+
   if (winner === "玩家获胜") {
-    notes.push("你赢下了整场游戏，说明你的关键局投入整体有效。下一步可以尝试降低赢局成本，用更少的钱赢下必要局。");
+    notes.push("你赢下了整场游戏。重点可以复盘：有没有用过高价格赢下低价值局，如果能降低赢局成本，胜率会更稳定。");
   } else if (winner === "系统获胜") {
-    notes.push("系统赢下了整场游戏。你可以重点回看前中期是否有几局投入过高，导致后期关键局资金不足。");
+    notes.push("系统赢下了整场游戏。你需要重点检查：是否在系统赛点前没有及时防守，或者前期消耗过高导致后期无法反制。");
   } else {
-    notes.push("整场平局。你没有输掉比赛，但也没有形成 4 胜优势，可以尝试在关键局更果断地投入。");
+    notes.push("整场平局。你没有输，但也没有把资金转化成足够胜局。下一次可以在第 5-7 局更主动地争关键分。");
   }
 
-  if (highCostWins.length > 0) {
-    const rounds = highCostWins.map(item => `第 ${item.round} 局`).join("、");
-    notes.push(`${rounds} 你虽然赢了，但领先系统出价较多，属于成本偏高的赢局。`);
-  }
+  const opportunityNotes = getOpportunityNotes();
+  const criticalNotes = getCriticalRoundNotes();
 
-  if (closeLosses.length > 0) {
-    const rounds = closeLosses.map(item => `第 ${item.round} 局`).join("、");
-    notes.push(`${rounds} 你只差很小金额就能赢下，本质上是接近成功的判断。`);
-  }
-
-  if (lowBidLosses.length > 0 && state.playerWins < state.systemWins) {
-    const rounds = lowBidLosses.map(item => `第 ${item.round} 局`).join("、");
-    notes.push(`${rounds} 你投入较低并输掉，可能是在让局保存资金；如果当时比分落后，这类让局风险会比较高。`);
-  }
-
-  if (criticalRounds.length > 0) {
-    const summary = criticalRounds.map(item => {
-      return `第 ${item.round} 局你出 ${item.playerBid}，系统出 ${item.systemBid}，结果：${item.resultText}`;
-    }).join("；");
-    notes.push(`关键局回顾：${summary}。`);
-  }
-
-  if (state.playerMoney === 0 && state.round < MAX_ROUNDS) {
-    notes.push("你较早用完了所有金额，后续会失去主动权。这个游戏里，保留后手资金非常重要。");
-  } else if (state.playerMoney > state.systemMoney + 8 && winner !== "玩家获胜") {
-    notes.push("你结束时剩余金额明显多于系统，但没有转化成胜局，说明部分关键局可能投入不足。剩钱不是目标，赢下必要局才是目标。");
-  } else if (state.systemMoney > state.playerMoney + 8 && winner === "系统获胜") {
-    notes.push("系统结束时还保留了明显金额优势，说明你在前面几局的资金消耗压力较大。后续可以试着用低价试探减少浪费。");
-  }
-
-  const avgPlayerBid = state.history.length ? (playerSpent / state.history.length).toFixed(1) : 0;
-  const avgSystemBid = state.history.length ? (systemSpent / state.history.length).toFixed(1) : 0;
+  const moneyComment = (() => {
+    if (state.playerMoney >= state.systemMoney + 8 && winner !== "玩家获胜") {
+      return "你结束时比系统剩余更多钱，但没有赢下比赛，说明你有一部分资金没有及时转化成胜局。";
+    }
+    if (state.systemMoney >= state.playerMoney + 8 && winner === "系统获胜") {
+      return "系统结束时还保留明显资金优势，说明它在部分局用较低成本达成了目标。";
+    }
+    if (state.playerMoney <= 3 && state.history.length < MAX_ROUNDS) {
+      return "你较早接近用完资金，后续操作空间会变小。";
+    }
+    return "双方资金消耗差距不算极端，胜负主要取决于关键局金额判断。";
+  })();
 
   return `
     <div class="review-summary">
@@ -397,13 +611,39 @@ function generateReview() {
       <p>最终比分：<strong>玩家 ${state.playerWins} : ${state.systemWins} 系统</strong></p>
       <p>总消耗：玩家 ${playerSpent} 元，系统 ${systemSpent} 元。平均每局出价：玩家 ${avgPlayerBid} 元，系统 ${avgSystemBid} 元。</p>
       <p>玩家赢 ${playerWinRounds.length} 局，系统赢 ${systemWinRounds.length} 局，平局 ${drawRounds.length} 局。</p>
+      <div class="badge-row">
+        <span class="badge">玩家剩余 ${state.playerMoney} 元</span>
+        <span class="badge">系统剩余 ${state.systemMoney} 元</span>
+      </div>
     </div>
-    <h3>复盘建议</h3>
-    <ul class="review-list">
-      ${notes.map(note => `<li>${note}</li>`).join("")}
-    </ul>
-    <h3>系统策略说明</h3>
-    <p>系统每局开始时会根据当前比分、双方剩余金额、剩余局数和你的历史出价习惯提前锁定金额。你提交金额后，系统不会再重新计算。</p>
+
+    <div class="review-block">
+      <h3>整体判断</h3>
+      <ul class="review-list">
+        ${notes.map(note => `<li>${note}</li>`).join("")}
+        <li>${moneyComment}</li>
+      </ul>
+    </div>
+
+    <div class="review-block">
+      <h3>关键局复盘</h3>
+      <ul class="review-list">
+        ${(criticalNotes.length ? criticalNotes : ["本局没有特别明显的赛点局，胜负主要由前中期的资金交换累积形成。"]).map(note => `<li>${note}</li>`).join("")}
+      </ul>
+    </div>
+
+    <div class="review-block">
+      <h3>机会与问题</h3>
+      <ul class="review-list">
+        ${(opportunityNotes.length ? opportunityNotes : ["这局没有特别明显的高成本赢局或接近输局，整体出价比较平稳。"]).map(note => `<li>${note}</li>`).join("")}
+      </ul>
+    </div>
+
+    <div class="review-block">
+      <h3>系统策略说明</h3>
+      <p>系统每局开始时会先锁定金额。锁定依据包括当前比分、双方剩余金额、剩余局数、赛点状态以及你的历史出价习惯。你提交金额后，系统不会再重新计算。</p>
+      <p>本版本系统不再使用单一套路，而是在开局试探、比分领先控局、落后追分、赛点强攻、赛点诱导、资金优势压制等策略之间切换。</p>
+    </div>
   `;
 }
 
