@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>50 元七局博弈小游戏</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="app">
+    <section class="hero">
+      <div>
+        <p class="eyebrow">Player vs System</p>
+        <h1>50 元七局博弈</h1>
+        <p class="subtitle">
+          双方各有 50 元。每局同时出价，金额高者赢本局，出价金额会被消耗。最多 7 局，先赢 4 局者获胜。
+        </p>
+      </div>
+      <button id="restartTopBtn" class="ghost-btn" type="button">重新开始</button>
+    </section>
+
+    <section class="rules-card" id="rulesCard">
+      <h2>规则</h2>
+      <ul>
+        <li>玩家与系统各有 <strong>50 元</strong>。</li>
+        <li>每局玩家可输入 <strong>0 到当前剩余金额</strong> 的整数。</li>
+        <li>系统会在每局开始时提前锁定本轮金额，玩家提交后只做对比。</li>
+        <li>出价高的一方赢本局；金额相同则平局。</li>
+        <li>平局也会消耗双方金额，但双方都不增加胜局。</li>
+        <li>先赢 4 局者获胜；7 局结束仍无人 4 胜，则按胜局多者获胜；胜局相同则整场平局。</li>
+      </ul>
+      <button id="startBtn" class="primary-btn" type="button">开始游戏</button>
+    </section>
+
+    <section class="game-card hidden" id="gameCard">
+      <div class="status-grid">
+        <div class="status-box">
+          <span>当前局数</span>
+          <strong id="roundText">第 1 / 7 局</strong>
+        </div>
+        <div class="status-box">
+          <span>比分</span>
+          <strong id="scoreText">玩家 0 : 0 系统</strong>
+        </div>
+        <div class="status-box">
+          <span>玩家剩余</span>
+          <strong id="playerMoneyText">50 元</strong>
+        </div>
+        <div class="status-box">
+          <span>系统剩余</span>
+          <strong id="systemMoneyText">50 元</strong>
+        </div>
+      </div>
+
+      <div class="round-panel">
+        <div class="round-info">
+          <h2 id="roundTitle">第 1 局</h2>
+          <p id="lockedText">系统已提前锁定本轮金额，等待你出价。</p>
+        </div>
+
+        <form id="bidForm" class="bid-form">
+          <label for="playerBid">你本轮拿出多少元？</label>
+          <div class="input-row">
+            <input id="playerBid" type="number" min="0" max="50" step="1" inputmode="numeric" placeholder="输入 0-50" />
+            <button class="primary-btn" type="submit">确认出价</button>
+          </div>
+          <p class="hint" id="inputHint">请输入不超过当前剩余金额的整数。</p>
+        </form>
+      </div>
+
+      <div class="result-card hidden" id="resultCard">
+        <h3 id="resultTitle">本局结果</h3>
+        <p id="resultDetail"></p>
+      </div>
+    </section>
+
+    <section class="history-card hidden" id="historyCard">
+      <h2>对局记录</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>局数</th>
+              <th>玩家</th>
+              <th>系统</th>
+              <th>结果</th>
+              <th>剩余金额</th>
+              <th>比分</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="review-card hidden" id="reviewCard">
+      <h2>游戏复盘</h2>
+      <div id="reviewContent"></div>
+      <button id="restartBottomBtn" class="primary-btn" type="button">再来一局</button>
+    </section>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>
