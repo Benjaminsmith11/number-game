@@ -119,9 +119,15 @@ h2 {
 }
 
 .round-info p,
-.hint {
+.hint,
+.mini-note {
   color: #6b7280;
   line-height: 1.6;
+}
+
+.mini-note {
+  margin-bottom: 0;
+  font-size: 14px;
 }
 
 .bid-form label {
@@ -227,7 +233,8 @@ th {
   line-height: 1.75;
 }
 
-.review-summary {
+.review-summary,
+.review-block {
   padding: 16px;
   border-radius: 16px;
   background: #f9fafb;
@@ -237,6 +244,24 @@ th {
 
 .review-list {
   padding-left: 20px;
+}
+
+.badge-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 10px 0 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 6px 10px;
+  background: #111827;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .hidden {
@@ -269,5 +294,12 @@ th {
   .primary-btn,
   .ghost-btn {
     width: 100%;
+  }
+
+  .rules-card,
+  .game-card,
+  .history-card,
+  .review-card {
+    padding: 16px;
   }
 }
